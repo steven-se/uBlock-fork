@@ -81,6 +81,11 @@ def ready(driver):
     raise SystemExit(f'Not ready: {error}')
 
 
+def last_updated(driver, list_key):
+    lists = json.loads(send(driver, { 'what': 'getLists' }))
+    return lists['cache'][list_key].get('writeTime', 0)
+
+
 def check(name, result):
     print('OK  ' if result else 'FAIL', name, flush=True)
     if not result:
@@ -106,9 +111,15 @@ driver = launch()
 check('saved filters are used', '(selfie)' in json.dumps(ready(driver)))
 check('ad server blocked', is_blocking(driver))
 ready(driver)
+before = last_updated(driver, 'easylist')
 send(driver, { 'what': 'listsUpdateNow', 'assetKeys': [ 'easylist' ] })
-time.sleep(5)
+for _ in range(120):
+    time.sleep(0.5)
+    updated = last_updated(driver, 'easylist') > before
+    if updated:
+        break
 driver.quit()
+check('filter list updated', updated)
 
 driver = launch()
 check('saved filters are used after an interrupted update', '(selfie)' in json.dumps(ready(driver)))

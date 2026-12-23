@@ -51,7 +51,7 @@ jobs:
             echo "Nothing to release"
             exit
           fi
-          first="${BASE}00"
+          first="${BASE%.*}.$(( ${BASE##*.} * 100 ))"
           last=$(git tag --list 'v*' --sort=-v:refname | sed -n '1s/^v//p')
           version=$(printf '%s\n' "$first" "$last" | sort -V | tail -1)
           if [ "$version" = "$last" ]; then version="${last%.*}.$(( ${last##*.} + 1 ))"; fi
