@@ -4,7 +4,7 @@ name: Fork Release
 # Mozilla and published. Browsers get it through the update address in the manifest.
 on:
   push:
-    branches: [fork]
+    branches: [master]
   schedule:
     - cron: "43 4 * * *"
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: fork
+          ref: master
           fetch-depth: 0
 
       # GitHub disables schedules after 60 days without a commit, enabling the workflow again resets that.
@@ -52,7 +52,7 @@ jobs:
             exit
           fi
           first="${BASE}00"
-          last=$(git tag --list 'fork-*' --sort=-v:refname | sed -n '1s/^fork-//p')
+          last=$(git tag --list 'v*' --sort=-v:refname | sed -n '1s/^v//p')
           version=$(printf '%s\n' "$first" "$last" | sort -V | tail -1)
           if [ "$version" = "$last" ]; then version="${last%.*}.$(( ${last##*.} + 1 ))"; fi
           echo "CONTENT=$content" >> $GITHUB_ENV
@@ -82,7 +82,7 @@ jobs:
         run: |
           [ -n "$WEB_EXT_API_KEY" ] && [ -n "$WEB_EXT_API_SECRET" ] || { echo "AMO_JWT_ISSUER and AMO_JWT_SECRET are not set"; exit 1; }
           git archive -o source.zip HEAD
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/fork-$VERSION" -f "sha=$GITHUB_SHA" --silent
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA" --silent
           npx --yes web-ext@10 sign --channel unlisted --no-config-discovery --approval-timeout 3600000 \
             --source-dir dist/build/uBlock0.firefox --artifacts-dir signed --upload-source-code source.zip
 
@@ -94,8 +94,8 @@ jobs:
           jq -n \
             --arg id "$(jq -r .browser_specific_settings.gecko.id platform/firefox/manifest.json)" \
             --arg version "$VERSION" \
-            --arg link "https://github.com/$GITHUB_REPOSITORY/releases/download/fork-$VERSION/$file" \
+            --arg link "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$file" \
             --arg hash "sha256:$(sha256sum "$file" | cut -d' ' -f1)" \
             '{ addons: { ($id): { updates: [ { version: $version, update_link: $link, update_hash: $hash } ] } } }' > updates.json
           printf 'uBlock Origin %s with the changes of this fork. Not affiliated with uBlock Origin.\n\nContent: %s\n' "$BASE" "$CONTENT" > notes.md
-          gh release create "fork-$VERSION" "$file" updates.json source.zip --verify-tag --latest --title "$VERSION" --notes-file notes.md
+          gh release create "v$VERSION" "$file" updates.json source.zip --verify-tag --latest --title "v$VERSION" --notes-file notes.md

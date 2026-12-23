@@ -1,3 +1,11 @@
+> [!NOTE]
+> This is an unofficial fork of [uBlock Origin](https://github.com/gorhill/uBlock) for [IronFox](https://gitlab.com/ironfox-oss/IronFox). It follows every stable uBlock Origin release automatically.
+>
+> - Pages load right away at launch, even when filter lists are out of date.
+> - Filter lists are updated about once a day, after the browser has been open for a minute and while no page is loading.
+>
+> [Download](https://github.com/steven-se/uBlock-fork/releases/latest). Turn off uBlock Origin, do not use both at the same time.
+
 [![Badge Commits]][Commit Rate]
 [![Badge Issues]][Issues]
 [![Badge Localization]][Crowdin]
