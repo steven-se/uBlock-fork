@@ -1,0 +1,101 @@
+name: Fork Release
+
+# Applies the changes of this fork to the latest stable uBlock Origin. If the result is new, it is tested, signed by
+# Mozilla and published. Browsers get it through the update address in the manifest.
+on:
+  push:
+    branches: [fork]
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+concurrency: fork-release
+
+permissions:
+  actions: write
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: fork
+          fetch-depth: 0
+
+      # GitHub disables schedules after 60 days without a commit, enabling the workflow again resets that.
+      - name: Keep the schedule enabled
+        run: gh workflow enable fork_release.yml
+
+      # The merge is not pushed: GITHUB_TOKEN may not push changes to workflow files.
+      - name: Merge the latest uBlock Origin release
+        run: |
+          base=$(gh release view --repo gorhill/uBlock --json tagName --jq .tagName)
+          [[ $base =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected version: $base"; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch https://github.com/gorhill/uBlock "refs/tags/$base"
+          git merge FETCH_HEAD -m "Merge uBlock Origin $base"
+          echo "BASE=$base" >> $GITHUB_ENV
+
+      # Versions must have 3 parts, or uBO runs as a development build: 1.78.2 becomes 1.78.200, 1.78.201, etc.
+      - name: Get the next version
+        run: |
+          content=$(git ls-tree -r HEAD src platform tools | sha256sum | cut -c1-16)
+          if gh release view --json body --jq .body | grep -q "$content"; then
+            echo "Nothing to release"
+            exit
+          fi
+          first="${BASE}00"
+          last=$(git tag --list 'fork-*' --sort=-v:refname | sed -n '1s/^fork-//p')
+          version=$(printf '%s\n' "$first" "$last" | sort -V | tail -1)
+          if [ "$version" = "$last" ]; then version="${last%.*}.$(( ${last##*.} + 1 ))"; fi
+          echo "CONTENT=$content" >> $GITHUB_ENV
+          echo "VERSION=$version" >> $GITHUB_ENV
+
+      - name: Build
+        if: env.VERSION
+        run: |
+          echo -n "$VERSION" > dist/version
+          tools/pull-assets.sh
+          tools/make-firefox.sh all
+
+      - name: Test
+        if: env.VERSION
+        run: |
+          curl -fsSL 'https://download.mozilla.org/?product=firefox-esr-latest-ssl&os=linux64&lang=en-US' | tar -xJ -C "$RUNNER_TEMP"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q selenium
+          "$RUNNER_TEMP/venv/bin/python" .github/fork_test.py "$RUNNER_TEMP/firefox/firefox" dist/build/uBlock0.firefox.xpi
+
+      # A version can be signed only once, the tag ensures that it is never used again.
+      - name: Sign
+        if: env.VERSION
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          [ -n "$WEB_EXT_API_KEY" ] && [ -n "$WEB_EXT_API_SECRET" ] || { echo "AMO_JWT_ISSUER and AMO_JWT_SECRET are not set"; exit 1; }
+          git archive -o source.zip HEAD
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/fork-$VERSION" -f "sha=$GITHUB_SHA" --silent
+          npx --yes web-ext@10 sign --channel unlisted --no-config-discovery --approval-timeout 3600000 \
+            --source-dir dist/build/uBlock0.firefox --artifacts-dir signed --upload-source-code source.zip
+
+      - name: Publish
+        if: env.VERSION
+        run: |
+          file="ubo-fast-launch-$VERSION.xpi"
+          mv signed/*.xpi "$file"
+          jq -n \
+            --arg id "$(jq -r .browser_specific_settings.gecko.id platform/firefox/manifest.json)" \
+            --arg version "$VERSION" \
+            --arg link "https://github.com/$GITHUB_REPOSITORY/releases/download/fork-$VERSION/$file" \
+            --arg hash "sha256:$(sha256sum "$file" | cut -d' ' -f1)" \
+            '{ addons: { ($id): { updates: [ { version: $version, update_link: $link, update_hash: $hash } ] } } }' > updates.json
+          printf 'uBlock Origin %s with the changes of this fork. Not affiliated with uBlock Origin.\n\nContent: %s\n' "$BASE" "$CONTENT" > notes.md
+          gh release create "fork-$VERSION" "$file" updates.json source.zip --verify-tag --latest --title "$VERSION" --notes-file notes.md

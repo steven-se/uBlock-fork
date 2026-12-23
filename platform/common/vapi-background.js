@@ -762,6 +762,25 @@ vAPI.commands = browser.commands;
 //   call on `storage.managed`. The side effect is that any changes to admin
 //   settings will require an extra extension restart to take effect.
 
+// IronFox provides these settings to the official uBO only, based on its id:
+// see `ext-storage.js` in IronFox.
+
+const ironfoxSettings = {
+    adminSettings: {
+        assetsBootstrapLocation: 'https://assets.ironfoxoss.org/ublock/assets.json',
+    },
+    advancedSettings: [
+        [ 'autoCommentFilterTemplate', '{{url}}' ],
+        [ 'autoUpdateAssetFetchPeriod', '1' ],
+        [ 'autoUpdateDelayAfterLaunch', '60' ],
+        [ 'disableWebAssembly', 'true' ],
+        [ 'filterAuthorMode', 'true' ],
+        [ 'selfieDelayInSeconds', '5' ],
+        [ 'uiPopupConfig', '+logger' ],
+        [ 'updateAssetBypassBrowserCache', 'true' ],
+    ],
+};
+
 vAPI.adminStorage = (( ) => {
     if ( webext.storage.managed instanceof Object === false ) {
         return {
@@ -776,7 +795,8 @@ vAPI.adminStorage = (( ) => {
             store = await webext.storage.managed.get();
         } catch {
         }
-        vAPI.storage.set({ cachedManagedStorage: store || {} });
+        if ( Object.keys(store || {}).length === 0 ) { store = ironfoxSettings; }
+        vAPI.storage.set({ cachedManagedStorage: store });
     };
 
     return {
@@ -785,7 +805,8 @@ vAPI.adminStorage = (( ) => {
             try {
                 bin = await vAPI.storage.get('cachedManagedStorage') || {};
                 if ( Object.keys(bin).length === 0 ) {
-                    bin = await webext.storage.managed.get() || {};
+                    bin = await webext.storage.managed.get().catch(( ) => {}) || {};
+                    if ( Object.keys(bin).length === 0 ) { bin = ironfoxSettings; }
                 } else {
                     bin = bin.cachedManagedStorage;
                 }
