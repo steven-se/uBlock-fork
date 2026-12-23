@@ -107,7 +107,7 @@
     "128": "img/ublock.svg"
   },
   "manifest_version": 2,
-  "name": "uBO fast launch (fork)",
+  "name": "uBlock Origin (fork)",
   "options_ui": {
     "page": "dashboard.html",
     "open_in_tab": true
@@ -126,7 +126,7 @@
     "webRequestBlocking",
     "<all_urls>"
   ],
-  "short_name": "uBO fast launch (fork)",
+  "short_name": "uBlock Origin (fork)",
   "sidebar_action": {
     "default_title": "__MSG_statsPageName__",
     "default_panel": "logger-ui.html",
