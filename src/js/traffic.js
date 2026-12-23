@@ -122,6 +122,8 @@ function onBeforeRequest(details) {
 /******************************************************************************/
 
 function onBeforeRootFrameRequest(fctxt) {
+    µb.lastPageTime = performance.now();
+
     const requestURL = fctxt.url;
 
     // Special handling for root document.

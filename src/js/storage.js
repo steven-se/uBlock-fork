@@ -478,6 +478,9 @@ onBroadcast(msg => {
     }
     newKeys = Array.from(newSet);
     this.selectedFilterLists = newKeys;
+    const changed = newKeys.length !== oldKeys.length ||
+        oldKeys.some(a => newSet.has(a) === false);
+    if ( changed ) { this.selfieManager.destroy(); }
     return vAPI.storage.set({ selectedFilterLists: newKeys });
 };
 
@@ -584,6 +587,7 @@ onBroadcast(msg => {
     //   Be sure to end with an empty line.
     content = content.trim();
     this.removeCompiledFilterList(this.userFiltersPath);
+    this.selfieManager.destroy();
     return io.put(this.userFiltersPath, content);
 };
 
@@ -638,10 +642,13 @@ onBroadcast(msg => {
     //   duplicates at this point may lead to more issues.
     await this.saveUserFilters(details.content.trim() + '\n' + filters);
 
-    const compiledFilters = this.compileFilters(filters, {
+    const compiledFilters = await this.compileFilters(filters, {
         assetKey: this.userFiltersPath,
         trustedSource: true,
     });
+    // Filter lists being reloaded may not include the new filters
+    this.selfieManager.destroy({ suspend: true });
+    await this.loadFilterLists.pendingPromise;
     const { staticNetFilteringEngine: snfe } = µb;
     const cfe = cosmeticFilteringEngine;
     const acceptedCount = snfe.acceptedCount + cfe.acceptedCount;
@@ -892,11 +899,13 @@ onBroadcast(msg => {
 
 /******************************************************************************/
 
-µb.loadFilterLists = async function loadFilterLists() {
+µb.loadFilterLists = async function loadFilterLists({ keepSelfie = false } = {}) {
     ubolog('loadFilterLists() Start');
     const { promise, resolve } = Promise.withResolvers();
     const { pendingPromise } = loadFilterLists;
     loadFilterLists.pendingPromise = promise;
+    // Changes made by the user must be enforced at next launch
+    µb.selfieManager.destroy({ suspend: true, keep: keepSelfie });
     await pendingPromise;
 
     const elapsed = ( ) => `${Date.now() - t0} ms`;
@@ -917,61 +926,63 @@ onBroadcast(msg => {
 
     const snfeNew = new StaticNetFilteringEngine();
     await snfeNew.init();
+    const bin = await vAPI.storage.get('assetsUpdateId');
     ubolog(`loadFilterLists() New static network filtering engine instance created at ${elapsed()}`);
-    staticExtFilteringEngine.reset();
-    µb.selfieManager.destroy({ suspend: true });
+    µb.selfieManager.destroy({ suspend: true, keep: keepSelfie });
     staticFilteringReverseLookup.resetLists();
-    ubolog(`loadFilterLists() All static extended filters removed at ${elapsed()}`);
 
-    const loadedListKeys = [];
-    const applyCompiledFilters = (assetKey, compiled) => {
-        ubolog(`loadFilterLists() Loading filters from ${assetKey} at ${elapsed()}`);
-        const sxfe = staticExtFilteringEngine;
-        const acceptedCount = snfeNew.acceptedCount + sxfe.acceptedCount;
-        const discardedCount = snfeNew.discardedCount + sxfe.discardedCount;
-        µb.applyCompiledFilters(snfeNew, compiled, assetKey === µb.userFiltersPath);
-        if ( Object.hasOwn(µb.availableFilterLists, assetKey) ) {
-            const entry = µb.availableFilterLists[assetKey];
-            entry.entryCount = snfeNew.acceptedCount + sxfe.acceptedCount -
-                acceptedCount;
-            entry.entryUsedCount = entry.entryCount -
-                (snfeNew.discardedCount + sxfe.discardedCount - discardedCount);
-        }
-        loadedListKeys.push(assetKey);
-    };
-    // Build a complete list of assets to pull first
-    const toLoad = [];
+    // Load one list at a time, so as to not delay network requests
+    const loadedLists = [];
     for ( const assetKey in lists ) {
         if ( Object.hasOwn(lists, assetKey) === false ) { continue; }
         if ( lists[assetKey].off ) { continue; }
-        toLoad.push(
-            µb.getCompiledFilterList(assetKey).then(details => {
-                applyCompiledFilters(details.assetKey, details.content);
-            })
-        );
+        const { content } = await µb.getCompiledFilterList(assetKey);
+        ubolog(`loadFilterLists() Loading filters from ${assetKey} at ${elapsed()}`);
+        const reader = new CompiledListReader(content);
+        const { acceptedCount, discardedCount } = snfeNew;
+        snfeNew.fromCompiled(reader);
+        loadedLists.push({
+            assetKey,
+            reader,
+            accepted: snfeNew.acceptedCount - acceptedCount,
+            discarded: snfeNew.discardedCount - discardedCount,
+        });
     }
+    let inMemoryReader;
     if ( µb.inMemoryFilters.length !== 0 ) {
         if ( µb.inMemoryFiltersCompiled === '' ) {
             µb.inMemoryFiltersCompiled =
-                µb.compileFilters(µb.inMemoryFilters.join('\n'), {
+                await µb.compileFilters(µb.inMemoryFilters.join('\n'), {
                     assetKey: 'in-memory',
                     trustedSource: true,
                 });
         }
-        if ( µb.inMemoryFiltersCompiled !== '' ) {
-            toLoad.push(
-                µb.applyCompiledFilters(snfeNew, µb.inMemoryFiltersCompiled, true)
-            );
-        }
+        inMemoryReader = new CompiledListReader(µb.inMemoryFiltersCompiled);
+        snfeNew.fromCompiled(inMemoryReader);
     }
-    await Promise.all(toLoad);
     ubolog(`loadFilterLists() All compiled filters in memory at ${elapsed()}`);
 
-    snfeNew.freeze();
+    await snfeNew.freeze(µb.readyToFilter);
     µb.staticNetFilteringEngine = snfeNew;
+    µb.assetsUpdateId = bin?.assetsUpdateId;
     ubolog(`loadFilterLists() New static network filtering engine instance used at ${elapsed()}`);
 
-    staticExtFilteringEngine.freeze();
+    // Must be synchronous, so that there are always extended filters to enforce
+    const sxfe = staticExtFilteringEngine;
+    sxfe.reset();
+    for ( const { assetKey, reader, accepted, discarded } of loadedLists ) {
+        const { acceptedCount, discardedCount } = sxfe;
+        µb.applyExtendedFilters(reader, assetKey === µb.userFiltersPath);
+        if ( Object.hasOwn(µb.availableFilterLists, assetKey) === false ) { continue; }
+        const entry = µb.availableFilterLists[assetKey];
+        entry.entryCount = accepted + sxfe.acceptedCount - acceptedCount;
+        entry.entryUsedCount = entry.entryCount -
+            (discarded + sxfe.discardedCount - discardedCount);
+    }
+    if ( inMemoryReader ) {
+        µb.applyExtendedFilters(inMemoryReader, true);
+    }
+    sxfe.freeze();
     redirectEngine.freeze();
     filteringBehaviorChanged();
     ubolog(`loadFilterLists() All filters ready at ${elapsed()}`);
@@ -985,15 +996,17 @@ onBroadcast(msg => {
         what: 'staticFilteringDataChanged',
         parseCosmeticFilters: µb.userSettings.parseAllABPHideFilters,
         ignoreGenericCosmeticFilters: µb.userSettings.ignoreGenericCosmeticFilters,
-        listKeys: loadedListKeys
+        listKeys: loadedLists.map(a => a.assetKey)
     });
 
-    µb.selfieManager.destroy();
+    µb.selfieManager.destroy({ keep: keepSelfie });
     µb.compiledFormatChanged = false;
     resolve();
 };
 
 /******************************************************************************/
+
+const pendingCompilations = new Set();
 
 µb.getCompiledFilterList = async function(assetKey) {
     const compiledPath = `compiled/${assetKey}`;
@@ -1034,11 +1047,15 @@ onBroadcast(msg => {
         return { assetKey, content: '' };
     }
 
-    const compiledContent = this.compileFilters(rawDetails.content, {
+    pendingCompilations.add(assetKey);
+    const compiledContent = await this.compileFilters(rawDetails.content, {
         assetKey,
         trustedSource: this.isTrustedList(assetKey),
     });
-    io.toCache(compiledPath, compiledContent);
+    // The list may have changed while it was being compiled
+    if ( pendingCompilations.delete(assetKey) ) {
+        io.toCache(compiledPath, compiledContent);
+    }
 
     return { assetKey, content: compiledContent };
 };
@@ -1067,6 +1084,7 @@ onBroadcast(msg => {
 /******************************************************************************/
 
 µb.removeCompiledFilterList = function(assetKey) {
+    pendingCompilations.delete(assetKey);
     io.remove(`compiled/${assetKey}`);
 };
 
@@ -1077,7 +1095,7 @@ onBroadcast(msg => {
 
 /******************************************************************************/
 
-µb.compileFilters = function(rawText, details = {}) {
+µb.compileFilters = async function(rawText, details = {}) {
     const writer = new CompiledListWriter();
 
     // Populate the writer with information potentially useful to the
@@ -1100,7 +1118,14 @@ onBroadcast(msg => {
 
     compiler.start(writer);
 
+    let t0 = Date.now();
     while ( lineIter.eot() === false ) {
+        // Let pending network requests be processed
+        if ( this.readyToFilter && (Date.now() - t0) > 40 ) {
+            await vAPI.defer.once(this.isOpeningPages() ? 40 : 1);
+            t0 = Date.now();
+        }
+
         let line = lineIter.next();
 
         while ( line.endsWith(' \\') ) {
@@ -1159,6 +1184,10 @@ onBroadcast(msg => {
     if ( rawText === '' ) { return; }
     const reader = new CompiledListReader(rawText);
     snfe.fromCompiled(reader);
+    this.applyExtendedFilters(reader, firstparty);
+};
+
+µb.applyExtendedFilters = function(reader, firstparty) {
     staticExtFilteringEngine.fromCompiledContent(reader, {
         skipGenericCosmetic: this.userSettings.ignoreGenericCosmeticFilters,
         skipCosmetic: !firstparty && !this.userSettings.parseAllABPHideFilters
@@ -1261,16 +1290,17 @@ onBroadcast(msg => {
         createTimer.off();
         if ( µb.inMemoryFilters.length !== 0 ) { return; }
         if ( Object.keys(µb.availableFilterLists).length === 0 ) { return; }
+        const { assetsUpdateId } = µb;
         await Promise.all([
             io.toCache('selfie/staticMain', {
                 magic: µb.systemSettings.selfieMagic,
                 availableFilterLists: µb.availableFilterLists,
             }),
             staticExtFilteringEngine.toSelfie().then(selfie =>
-                io.toCache('selfie/staticExtFilteringEngine', selfie)
+                io.toCache('selfie/staticExtFilteringEngine', { ...selfie, assetsUpdateId })
             ),
             µb.staticNetFilteringEngine.toSelfie().then(selfie =>
-                io.toCache('selfie/staticNetFilteringEngine', selfie)
+                io.toCache('selfie/staticNetFilteringEngine', { ...selfie, assetsUpdateId })
             ),
         ]);
         µb.selfieIsInvalid = false;
@@ -1292,12 +1322,20 @@ onBroadcast(msg => {
         try {
             let r = await µb.loadRedirectResources();
             if ( r !== true ) { return r; }
+            const bin = await vAPI.storage.get('assetsUpdateId');
+            µb.assetsUpdateId = bin?.assetsUpdateId;
+            const checkId = selfie => {
+                if ( selfie?.assetsUpdateId !== bin?.assetsUpdateId ) {
+                    µb.assetsUpdateId = -1; // Out of date
+                }
+                return selfie;
+            };
             r = await Promise.all([
                 loadMain(),
-                io.fromCache('selfie/staticExtFilteringEngine').then(selfie =>
+                io.fromCache('selfie/staticExtFilteringEngine').then(checkId).then(selfie =>
                     staticExtFilteringEngine.fromSelfie(selfie)
                 ),
-                io.fromCache('selfie/staticNetFilteringEngine').then(selfie =>
+                io.fromCache('selfie/staticNetFilteringEngine').then(checkId).then(selfie =>
                     µb.staticNetFilteringEngine.fromSelfie(selfie)
                 ),
             ]);
@@ -1312,7 +1350,7 @@ onBroadcast(msg => {
     };
 
     const destroy = function(options = {}) {
-        if ( µb.selfieIsInvalid === false ) {
+        if ( µb.selfieIsInvalid === false && options.keep !== true ) {
             io.remove(/^selfie\/static/, options);
             µb.selfieIsInvalid = true;
             ubolog('Filtering engine selfie marked for invalidation');
@@ -1328,7 +1366,13 @@ onBroadcast(msg => {
         }
     };
 
-    const createTimer = vAPI.defer.create(create);
+    const createTimer = vAPI.defer.create(( ) => {
+        // Not urgent when there is still a selfie to use at next launch
+        if ( µb.selfieIsInvalid === false && µb.isOpeningPages() ) {
+            return createTimer.on(2000);
+        }
+        create();
+    });
 
     µb.selfieManager = { load, create, destroy };
 }
@@ -1500,6 +1544,9 @@ onBroadcast(msg => {
     let next = 0;
 
     const launchTimer = vAPI.defer.create(fetchDelay => {
+        if ( µb.isOpeningPages() ) {
+            return launchTimer.on(2000, fetchDelay);
+        }
         next = 0;
         io.updateStart({ fetchDelay, auto: true });
     });
@@ -1564,30 +1611,16 @@ onBroadcast(msg => {
         return true;
     }
 
-    // Compile the list while we have the raw version in memory
+    // Updated lists will be compiled when all filter lists are reloaded
     if ( topic === 'after-asset-updated' ) {
-        // Skip selfie-related content.
-        if ( details.assetKey.startsWith('selfie/') ) { return; }
+        // Skip content derived from filter lists.
+        if ( /^(?:compiled|selfie)\//.test(details.assetKey) ) { return; }
         const cached = typeof details.content === 'string' && details.content !== '';
         if ( Object.hasOwn(this.availableFilterLists, details.assetKey) ) {
-            if ( cached ) {
-                if ( this.selectedFilterLists.indexOf(details.assetKey) !== -1 ) {
-                    this.extractFilterListMetadata(
-                        details.assetKey,
-                        details.content
-                    );
-                    if ( this.badLists.has(details.assetKey) === false ) {
-                        io.toCache(`compiled/${details.assetKey}`,
-                            this.compileFilters(details.content, {
-                                assetKey: details.assetKey,
-                                trustedSource: this.isTrustedList(details.assetKey),
-                            })
-                        );
-                    }
-                }
-            } else {
-                this.removeCompiledFilterList(details.assetKey);
+            if ( cached && this.selectedFilterLists.includes(details.assetKey) ) {
+                this.extractFilterListMetadata(details.assetKey, details.content);
             }
+            this.removeCompiledFilterList(details.assetKey);
         } else if ( details.assetKey === this.pslAssetKey ) {
             if ( cached ) {
                 this.compilePublicSuffixList(details.content);
@@ -1603,7 +1636,11 @@ onBroadcast(msg => {
         // https://github.com/gorhill/uBlock/issues/2585
         //   Whenever an asset is overwritten, the current selfie is quite
         //   likely no longer valid.
-        this.selfieManager.destroy();
+        // It is still used at next launch, then filter lists are reloaded.
+        if ( cached ) {
+            vAPI.storage.set({ assetsUpdateId: Date.now() });
+        }
+        this.selfieManager.destroy({ keep: cached });
         return;
     }
 
@@ -1619,7 +1656,7 @@ onBroadcast(msg => {
 
     // Reload all filter lists if needed.
     if ( topic === 'after-assets-updated' ) {
-        if ( details.assetKeys.length !== 0 ) {
+        if ( details.assetKeys.length !== 0 || this.assetsUpdateId === -1 ) {
             // https://github.com/gorhill/uBlock/pull/2314#issuecomment-278716960
             if (
                 this.hiddenSettings.userResourcesLocation !== 'unset' ||
@@ -1627,7 +1664,7 @@ onBroadcast(msg => {
             ) {
                 redirectEngine.invalidateResourcesSelfie(io);
             }
-            this.loadFilterLists();
+            this.loadFilterLists({ keepSelfie: true });
         }
         this.scheduleAssetUpdater();
         broadcast({

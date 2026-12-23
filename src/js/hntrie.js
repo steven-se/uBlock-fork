@@ -450,7 +450,7 @@ export class HNTrieContainer {
     }
 
     async toSelfie() {
-        const buf32 = this.buf32.subarray(0, this.buf32[CHAR1_SLOT] + 3 >>> 2);
+        const buf32 = this.buf32.slice(0, this.buf32[CHAR1_SLOT] + 3 >>> 2);
         const checksum = await getChecksumAsync(buf32.subarray(NEEDLE_U32_SIZE));
         return { buf32, checksum };
     }

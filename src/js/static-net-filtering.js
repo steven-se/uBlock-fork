@@ -4612,11 +4612,20 @@ export class StaticNetFilteringEngine {
         }
     }
 
-    freeze() {
+    // When throttled, the engine must not be used until the promise resolves.
+    async freeze(throttle = false) {
         /* IMPORTANT */ initEngineRegisters(this);
         const unserialize = CompiledListReader.unserialize;
 
+        let t0 = Date.now();
         for ( const line of this.goodFilters ) {
+            // Let another instance process pending network requests
+            if ( throttle && (Date.now() - t0) > 40 ) {
+                await new Promise(resolve => { setTimeout(resolve, 1); });
+                /* IMPORTANT */ initEngineRegisters(this);
+                t0 = Date.now();
+            }
+
             if ( this.badFilters.has(line) ) {
                 this.discardedCount += 1;
                 continue;
@@ -4638,6 +4647,8 @@ export class StaticNetFilteringEngine {
             if ( tokenHash === DOT_TOKEN_HASH ) {
                 if ( iunit === 0 ) {
                     iunit = FilterHostnameDict.create();
+                    // Fill the trie now rather than all at once at match time
+                    if ( throttle ) { FilterHostnameDict.optimize(iunit); }
                     bucket.set(DOT_TOKEN_HASH, iunit);
                     this.unitsToOptimize.push({ bits, tokenHash });
                 }
@@ -4782,6 +4793,13 @@ export class StaticNetFilteringEngine {
         this.optimize(0);
         this.bidiTrie.optimize();
         this.origHNTrieContainer.optimize();
+        // Network requests can modify all of these, so copy them at once.
+        const filterData = this.filterData.slice(0, this.filterDataWritePtr);
+        const filterRefs = structuredClone(this.filterRefs);
+        const [ destHNTrieContainer, origHNTrieContainer ] = await Promise.all([
+            this.destHNTrieContainer.toSelfie(),
+            this.origHNTrieContainer.toSelfie(),
+        ]);
         return {
             version: this.selfieVersion,
             processedFilterCount: this.processedFilterCount,
@@ -4789,11 +4807,11 @@ export class StaticNetFilteringEngine {
             discardedCount: this.discardedCount,
             bitsToBucket: this.bitsToBucket,
             urlTokenizer: this.urlTokenizer.toSelfie(),
-            destHNTrieContainer: await this.destHNTrieContainer.toSelfie(),
-            origHNTrieContainer: await this.origHNTrieContainer.toSelfie(),
+            destHNTrieContainer,
+            origHNTrieContainer,
             bidiTrie: await this.bidiTrie.toSelfie(),
-            filterData: this.filterData.subarray(0, this.filterDataWritePtr),
-            filterRefs: this.filterRefs.slice(),
+            filterData,
+            filterRefs,
             patterns: this.patterns,
             requestHeaderHostnames: this.requestHeaderHostnames,
         };

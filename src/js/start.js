@@ -409,24 +409,12 @@ function createDefaultProps() {
     //   Check for updates not too far in the future.
     io.addObserver(µb.assetObserver.bind(µb));
     if ( µb.userSettings.autoUpdate ) {
-        let needEmergencyUpdate = false;
-        const entries = await io.getUpdateAges({
-            filters: µb.selectedFilterLists,
-            internal: [ '*' ],
-        });
-        for ( const entry of entries ) {
-            if ( entry.ageNormalized < 2 ) { continue; }
-            needEmergencyUpdate = true;
-            break;
-        }
-        const updateDelay = needEmergencyUpdate
-            ? 2000
-            : µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000;
         µb.scheduleAssetUpdater({
             auto: true,
-            updateDelay,
-            fetchDelay: needEmergencyUpdate ? 1000 : undefined
+            updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000,
         });
+    } else if ( selfieIsValid && µb.assetsUpdateId === -1 ) {
+        µb.loadFilterLists({ keepSelfie: true });
     }
 
     // Process alarm queue

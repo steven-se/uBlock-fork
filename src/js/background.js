@@ -175,6 +175,12 @@ const µBlock = {  // jshint ignore:line
         'moz-extension-scheme',
     ],
 
+    // Automatic updates must not slow down web pages being opened
+    lastPageTime: performance.now(),
+    isOpeningPages() {
+        return (performance.now() - this.lastPageTime) < 10000;
+    },
+
     requestStats: {
         blockedCount: 0,
         allowedCount: 0,

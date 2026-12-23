@@ -57,9 +57,9 @@ const parseExpires = s => {
     if ( matches[2] === 'w' ) {
         updateAfter *= 7 * 24;
     } else if ( matches[2] === 'h' ) {
-        updateAfter = Math.max(updateAfter, 4) / 24;
+        updateAfter = Math.max(updateAfter, 24) / 24;
     } else if ( matches[2] === 'm' ) {
-        updateAfter = Math.max(updateAfter, 240) / 1440;
+        updateAfter = Math.max(updateAfter, 1440) / 1440;
     }
     return updateAfter;
 };
@@ -1402,6 +1402,10 @@ async function getUpdateCandidates() {
 }
 
 async function updateNext() {
+    if ( assets.isUpdating() === false && µb.isOpeningPages() ) {
+        return updaterTimer.on(2000);
+    }
+
     const toUpdate = await getUpdateCandidates();
     const now = Date.now();
     const toHardUpdate = [];
